@@ -33,15 +33,28 @@ def rng(lo, hi, nd: int = 0, sep: str = "–", null: str = NULL) -> str:
 
 
 def dur(seconds) -> str:
-    """Human duration: 45 s, 12 min, 3 h 05 min, 2 d 4 h."""
+    """Human duration: 45 s, 12 min, 3 h 05 min, 2 d 4 h.
+
+    Rounding happens before the unit is picked (one decimal below 10 s,
+    whole seconds from 10 s up, whole minutes from 1 min up), so a value
+    just under a boundary promotes instead of rendering as e.g. "60 min".
+    """
     if not is_num(seconds):
         return NULL
     s = max(0.0, float(seconds))
+    if s < 10:
+        rounded = round(s, 1)
+        if rounded < 10:
+            return f"{int(rounded)} s" if rounded == int(rounded) else f"{rounded:.1f} s"
+        s = rounded
     if s < 60:
-        return f"{s:.0f} s" if s >= 10 or s == int(s) else f"{s:.1f} s"
-    if s < 3600:
-        return f"{s / 60:.0f} min"
-    total_min = int(round(s / 60))
+        whole = round(s)
+        if whole < 60:
+            return f"{whole} s"
+        s = float(whole)
+    total_min = round(s / 60)
+    if total_min < 60:
+        return f"{total_min} min"
     h, m = divmod(total_min, 60)
     if h < 48:
         return f"{h} h {m:02d} min"
