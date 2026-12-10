@@ -1,4 +1,4 @@
-"""Settings: one dataclass, typed load/save to %APPDATA%\\logmon\\settings.json."""
+"""Settings: typed JSON load/save in APPDATA or the home .config directory."""
 from __future__ import annotations
 
 import json

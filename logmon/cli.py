@@ -1,7 +1,7 @@
 """Command line: logmon [ports|replay|live|runs|report|gui|test].
 
 Without a command the desktop GUI starts. Settings come from
-%APPDATA%\\logmon\\settings.json (or --settings), overridden by flags.
+the path returned by settings_path() (or --settings), overridden by flags.
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import __version__
 from .drivers import DRIVERS
-from .config import Config, check_tz, load_config
+from .config import Config, check_tz, load_config, settings_path
 
 # flag dest -> Config field
 OVERRIDES = {"i2c_driver": "i2c_driver", 
@@ -37,7 +37,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--version", action="version", version=f"logmon {__version__}")
     sub = ap.add_subparsers(dest="cmd")
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--settings", help="settings JSON file (default: %%APPDATA%%\\logmon\\settings.json)")
+    default_settings = str(settings_path()).replace("%", "%%")
+    common.add_argument("--settings", help=f"settings JSON file (default: {default_settings})")
     common.add_argument("--out", type=Path, help="output folder for run folders")
     common.add_argument("--tz", help="IANA time zone (default: the Pi system time zone)")
     common.add_argument("--timeout", type=float, help="incomplete sample group timeout, s")
