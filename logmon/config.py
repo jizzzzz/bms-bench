@@ -80,6 +80,10 @@ class Config:
     i2c_keepalive_s: float = 30.0       # repeat an unchanged reading at most this often (0 = log every sample)
     i2c_max_backoff_s: float = 30.0     # slowest retry while the gauge is unreachable
     i2c_down_after: int = 5             # consecutive failures before the source is "down"
+    # MAX17332: hold the charge FETs off (CmOvrdEn + CHGOff, RAM only) on connect and after
+    # every gauge reset, so 7.5-100 mA cross-charge between parallel cells is blocked.
+    # False = the gauge keeps full automatic FET control (the cross-charge window stays open).
+    host_control_default: bool = True
     # balanced charging (dashboard master switch): the battery with less remaining
     # capacity charges alone until the gap closes, then both charge together.
     charge_balance_interval_s: float = 2.0     # how often the balancer re-evaluates

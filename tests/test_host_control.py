@@ -221,7 +221,9 @@ def test_source_host_disable_keeps_heartbeat_off_and_audits():
 
 
 @pytest.mark.parametrize('allowed', [False, True])
-def test_charge_command_is_heartbeat_only(allowed):
+def test_charge_command_is_heartbeat_only_under_automatic_control(allowed):
+    """Without host control (CmOvrdEn off) Allow charging is the heartbeat only.
+    Under host control it also clears/sets CHGOff: tests/test_host_control_default.py."""
     from logmon.i2c_source import I2CSource
     from logmon.config import Config
     calls, records = [], []
@@ -231,13 +233,13 @@ def test_charge_command_is_heartbeat_only(allowed):
     sink = SimpleNamespace(tz=None, record=lambda kind, row, wall: records.append(row),
                            flush=lambda *_: None)
     source = I2CSource(Config(), sink, device='bat1', gauge=gauge, log=lambda _: None)
-    source.charge_control = {'override_enabled': True, 'charge_allowed': False}
+    source.charge_control = {'override_enabled': False, 'charge_allowed': True}
     source.charge_enabled = not allowed
     result = source.set_charge_allowed(allowed)
     assert 'chgoff_write' not in calls
     assert calls == (['heartbeat'] if allowed else [])
     assert source.charge_enabled is allowed
     assert source._heartbeat_status()['on'] is allowed
-    assert source.charge_control == {'override_enabled': True, 'charge_allowed': False}
+    assert source.charge_control == {'override_enabled': False, 'charge_allowed': True}
     assert result['heartbeat_on'] is allowed
     assert records[0]['control'] == 'heartbeat'

@@ -4,8 +4,8 @@ A driver reads one battery gauge for BMS Bench. Code: [`logmon/drivers/`](../log
 
 | Driver | Chip | Writes to the chip | Status |
 | --- | --- | --- | --- |
-| `max17332` | Analog Devices MAX17332 | Host control, charge heartbeat, ship mode (only after DevName identifies the part) | Tested on hardware |
-| `sim` | Simulated Li-ion cell | Never | For tests, demos and screenshots |
+| `max17332` | Analog Devices MAX17332 | Host control (on by default), charge heartbeat, ship mode (only after DevName identifies the part) | Tested on hardware |
+| `sim` | Simulated Li-ion cell | Never | For tests, demos and screenshots. `SimDriver(n, host_control=True)` models host control in memory (and `gauge_reset()`) for tests |
 
 Choose one with `--driver NAME` (or `"i2c_driver"` in the settings file). Every `--target BUS:ADDR`
 becomes one battery: `bat1`, `bat2`, ... in the order given.
@@ -23,7 +23,8 @@ class BatteryDriver:
     def sample(self, include_raw=False, slow=False) -> dict
     def close(self) -> None
     # optional, only when declared in capabilities:
-    def enable_host_control(self) / disable_host_control(self) / send_charge_heartbeat(self, trace=False)
+    def enable_host_control(self) / disable_host_control(self) / set_charge_allowed(self, allowed)  # HOST_CONTROL
+    def send_charge_heartbeat(self, trace=False)                                                    # CHARGE_HEARTBEAT
     def enter_ship_mode(self) / read_rep_cap_mah(self)
 ```
 
@@ -40,6 +41,10 @@ cannot measure. Raise `OSError` when the bus fails: the I²C source backs off an
   `UnsupportedControl` otherwise. "Ship all batteries" is refused up front if any battery cannot do it, so
   it never runs half way.
 - Balanced charging needs exactly two batteries whose drivers can switch charging and read capacity fast.
+- A driver with `HOST_CONTROL` gets it applied automatically on connect and after a gauge reset when
+  `host_control_default` is on (the I²C source does this right after a successful sample, only when the
+  driver's `device_ok` is True). Its `sample()` must report `charge_control` with `override_enabled` and
+  `charge_allowed` read back from the chip.
 
 ## Adding a driver
 

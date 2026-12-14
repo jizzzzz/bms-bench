@@ -84,8 +84,12 @@ Bug reports, BMS chip requests and pull requests are welcome: see [`CONTRIBUTING
 ## Safety: please read
 
 BMS Bench can **write** to a MAX17332 (host control, charge heartbeat, ship mode). Wrong writes to a battery
-protection chip can disable protection or stop a pack from charging or discharging. These controls are off
-by default, every write is logged, and the code refuses writes it can't confirm. Still:
+protection chip can disable protection or stop a pack from charging or discharging. Every write is logged, and
+the code refuses writes it can't confirm. The heartbeat and ship mode are off by default. **Host control is on
+by default**: on connect LogMon holds each MAX17332's charge FET off (RAM only, never NVM) until you allow
+charging, to block 7.5-100 mA cross-charge between parallel cells; discharge then flows through the FET's body
+diode (about 0.6-0.8 V drop). See [`docs/MAX17332_REGISTERS.md`](docs/MAX17332_REGISTERS.md#host-control-by-default-the-75-100-ma-cross-charge-window)
+to opt out (`host_control_default`). Still:
 
 - use the control features only if you understand the chip and your pack;
 - never leave a lithium pack charging unattended on a test setup;

@@ -5,8 +5,9 @@ copy in reference/arduino_max17332) cross-checked with an independent review
 of the MAX17332 datasheet. It is NOT the MAX1726x map. The table `REGISTERS`
 is the single source for addresses, scaling and meaning; docs/MAX17332_REGISTERS.md
 is generated from it (`python -m logmon.max17332`). Normal sampling is read-only;
-charge control uses volatile CommStat overrides; explicit host enable updates
-shadow nProtCfg and applies it with a firmware restart. Ship mode
+charge control uses volatile CommStat overrides; host enable (on connect by
+default, see `host_control_default`) updates shadow nProtCfg and applies it
+with a firmware restart. Ship mode
 uses the volatile Config.SHIP command and never changes nonvolatile settings.
 
 Registers are 9-bit: 0x000-0x0FF are read at the configured primary I2C
@@ -445,6 +446,21 @@ class Max17332(BatteryDriver):
         if self.bus.read_word_le(COMMSTAT_REG) & COMMSTAT_WRITE_PROTECT:
             raise I2CError("CommStat write protection did not unlock")
 
+    def _read_commstat_confirmed(self, what: str) -> int:
+        """CommStat for a read-modify-write of the FET commands.
+
+        LogMon never sets DISOff, so a DISOff read is confirmed by a second
+        read before anything is written; if the two reads disagree nothing is
+        written (same rule as the heartbeat). A confirmed DISOff is preserved."""
+        comm = self._read(COMMSTAT_REG)
+        if comm & COMMSTAT_DISOFF:
+            confirm = self._read(COMMSTAT_REG)
+            if (confirm & COMMSTAT_PRESERVE_MASK) != (comm & COMMSTAT_PRESERVE_MASK):
+                self._notice(f"{what} skipped: CommStat read 0x{comm:04X} then 0x{confirm:04X} "
+                             "(DISOff not confirmed); nothing written")
+                raise I2CError(f"CommStat read inconsistent (DISOff); {what} not written")
+        return comm
+
     def enable_host_control(self) -> dict:
         """Enable CmOvrdEn in shadow RAM and initially block charging.
 
@@ -464,7 +480,7 @@ class Max17332(BatteryDriver):
     def _set_host_control(self, enable: bool) -> dict:
         self._require_device()
         nprot = self._read(NPROTCFG_REG)
-        comm = self._read(COMMSTAT_REG)
+        comm = self._read_commstat_confirmed("host control")
         fets = (comm & COMMSTAT_DISOFF) | (COMMSTAT_CHGOFF if enable else 0)
         desired = (nprot | NPROTCFG_CMOVRDEN) if enable else (nprot & ~NPROTCFG_CMOVRDEN)
         try:
@@ -497,7 +513,7 @@ class Max17332(BatteryDriver):
         self._require_device()
         if not self._read(NPROTCFG_REG) & NPROTCFG_CMOVRDEN:
             raise I2CError("Host control is disabled; turn Host control ON for this battery first")
-        comm = self._read(COMMSTAT_REG)
+        comm = self._read_commstat_confirmed("charge command")
         desired = (comm & COMMSTAT_DISOFF) | (0 if allowed else COMMSTAT_CHGOFF)
         try:
             self._unlock_charge_control(comm & COMMSTAT_PRESERVE_MASK)

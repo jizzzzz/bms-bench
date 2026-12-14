@@ -28,7 +28,7 @@ from .. import projects
 from ..runs import read_annotations
 from .analysis_tabs import (CompareTab, EnergyTab, FindingsTab, PredictionsTab, ScienceTab, SummaryTab,
                             fill, table)
-from .cards import (HOST_CONTROL_BLOCKS_TIP, BatteryCard, CompareStrip, InfoCard, gauge_fresh,
+from .cards import (CROSS_CHARGE_TIP, HOST_CONTROL_BLOCKS_TIP, BatteryCard, CompareStrip, InfoCard, gauge_fresh,
                     parallel_status, spark_arrays)
 from .dialogs import FirstRunSetupDialog, ProjectBrowserDialog, RunsDialog, SettingsDialog, shortcuts_dialog
 from .history import HistoryPanel
@@ -952,11 +952,16 @@ class MainWindow(QtWidgets.QMainWindow):
                                          else ": the BMS alone controls charging."))
             card.control_note.setToolTip(result.get("warning") or "")
         else:
-            card.control_note.setText("Host control enabled; CHGOff set, charging blocked." if host is True else
-                                     "Host control disabled; the BMS controls the FETs." if host is False else
-                                     "Heartbeat ON (parallel mode); BMS protection still applies." if allowed else
-                                     "Heartbeat OFF; parallel BMS blocks charging within 1.4 s.")
-            card.control_note.setToolTip("")
+            chg = isinstance(result, dict) and "chg_off" in result      # host control: CHGOff written
+            card.control_note.setText(
+                "Host control enabled; CHGOff set, charging blocked." if host is True else
+                "Host control disabled; the gauge controls the FETs. Warning: cross-charge of about "
+                "7.5-100 mA between parallel cells is no longer blocked." if host is False else
+                "Charging allowed: CHGOff cleared and heartbeat ON; BMS protection still applies." if chg and allowed
+                else "Charging blocked: heartbeat OFF and CHGOff set." if chg else
+                "Heartbeat ON (parallel mode); BMS protection still applies." if allowed else
+                "Heartbeat OFF; parallel BMS blocks charging within 1.4 s.")
+            card.control_note.setToolTip(CROSS_CHARGE_TIP if host is False else "")
         self._sync_charge_switches(self.ctl.status())
 
     def _balance_toggled(self, on: bool) -> None:
@@ -1018,8 +1023,8 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self.banners.hide_banner("balance")
             self.banners.show_banner("cross_test", "info",
-                "Manual test: charge heartbeat stopped on all connected batteries (no register writes); "
-                "in parallel mode the BMS blocks charging within 1.4 s. "
+                "Manual test: charging blocked on all connected batteries (heartbeat stopped; CHGOff set "
+                "where host control is on, otherwise the parallel BMS blocks charging within 1.4 s). "
                 "Check currents to confirm charging stopped. Use Allow charging to resume.")
         self._sync_charge_switches(self.ctl.status())
 
@@ -1139,22 +1144,21 @@ class MainWindow(QtWidgets.QMainWindow):
         shipped = any(d.get("ship_requested") for d in devs)
         self.cross_test_btn.setEnabled(bool(devs) and not shipped and not self._ship_pending
                                        and not self._balance_pending and not self.runner.busy("i2c_scan"))
-        # Host control ON means CHGOff blocks charging on that battery; the
-        # heartbeat-only balancer could not allow it, so it is unavailable.
+        # Host control ON: CHGOff holds charging off on that battery; Allow
+        # charging (and the balancer) clears it per battery, OFF sets it again.
         host_on = [d["device"] for d in devs
                    if gauge_fresh(d) and (d.get("charge_control") or {}).get("override_enabled") is True]
         no_par = [d["device"] for d in devs
-                  if gauge_fresh(d) and (d.get("charge_control") or {}).get("parallel_enabled") is False]
+                  if gauge_fresh(d) and d["device"] not in host_on
+                  and (d.get("charge_control") or {}).get("parallel_enabled") is False]
         if not self._balance_pending:
             self.balance_switch.setChecked(bool(bal) or any(d.get("charge_enabled") is True for d in devs))
-            self.balance_switch.setEnabled(bool(devs) and not shipped and not self._ship_pending
-                                           and (bool(bal) or not host_on))
+            self.balance_switch.setEnabled(bool(devs) and not shipped and not self._ship_pending)
             self.balance_switch.setToolTip(
-                (f"Unavailable while Host control is ON ({', '.join(host_on)}).\n" + HOST_CONTROL_BLOCKS_TIP)
-                if host_on and not bal else
-                "ON: charge the lower-capacity battery first, then both when level (heartbeat only).\n"
-                "OFF: stop balanced charging and stop the heartbeat on every connected battery; "
-                "this blocks charging only on batteries in parallel mode (ParEn=1).")
+                "ON: charge the lower-capacity battery first, then both when level.\n"
+                "OFF: stop balanced charging and block charging on every connected battery: under host "
+                "control the heartbeat stops and CHGOff is set; otherwise only the heartbeat stops, which "
+                "blocks charging only in parallel mode (ParEn=1).")
             if bal:
                 err = f" · {bal['error']}" if bal.get("error") else ""
                 warn = f" · {bal['warning']}" if bal.get("warning") else ""
@@ -1164,7 +1168,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 note = ("Charging permitted; switch off to block all" if any(v is True for v in states)
                         else "Heartbeat off" if states and all(v is False for v in states)
                         else "Waiting for charge-state readings")
-                if host_on:
+                if host_on and not any(v is True for v in states):
                     note += f" · Host control ON ({', '.join(host_on)}): CHGOff blocks charging"
                 if no_par and not any(v is True for v in states):
                     note += f" · ParEn off ({', '.join(no_par)}): charging NOT blocked by LogMon"
@@ -1175,6 +1179,7 @@ class MainWindow(QtWidgets.QMainWindow):
             card.set_controls(dev, busy=bool(self._balance_pending or self._ship_pending
                                             or self.runner.busy("i2c_scan")))
             card.set_parallel(*parallel_status(dev, self.cfg.deadband_ma, others))
+            card.set_fet_control(dev, devs)
             if bal and dev is not None:
                 card.set_charge_state(dev.get("charge_enabled"), "Controlled by balanced charging", enabled=False)
                 continue

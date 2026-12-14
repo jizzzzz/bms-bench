@@ -26,7 +26,9 @@ runs them on every push.
 ## Rules for battery safety
 
 - Code that **writes** to a BMS chip must be covered by tests, be off by default, be logged, and refuse to write
-  when it can't confirm the chip and the register state (see `logmon/max17332.py`).
+  when it can't confirm the chip and the register state (see `logmon/max17332.py`). The one exception is
+  MAX17332 host control, which is on by default because it holds the charge FET off (the safe state); it has
+  an opt-out setting (`host_control_default`, see `docs/MAX17332_REGISTERS.md`).
 - Chip profiles (planned, see the roadmap) are **read-only**. Never add write support to a profile.
 - Missing data stays missing: never turn an unread or invalid value into 0.
 

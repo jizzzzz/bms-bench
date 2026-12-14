@@ -41,7 +41,12 @@ PAGES = {
                ("balance_dv_mv", "Imbalance ΔV above (mV)", 1, 2000, 0),
                ("balance_dsoc_pct", "Imbalance ΔSOC above (points)", 1, 100, 1),
                ("notify", "Windows notifications for serious conditions")],
+    "Charge control": [("host_control_default", "Hold the charge FETs off by default (MAX17332 host control)")],
 }
+CROSS_CHARGE_WARNING = ("Warning: with host control off, each MAX17332 keeps its charge FET on after any load "
+                        "above about 7.5 mA, and only treats charging it did not allow as a fault above about "
+                        "100 mA. Between the two, parallel cells cross-charge each other while the host sleeps, "
+                        "without permission and outside the charge temperature limits.")
 TIPS = {
     "max_gap_s": "Samples further apart than this are never integrated or joined by a line "
                  "(the effective limit is never below 1.5 x the sample spacing).",
@@ -51,6 +56,9 @@ TIPS = {
     "plot_points": "About 700 000 keeps 16 days at one sample every 2 s.",
     "i2c_interval_s": "Read the connected MAX17332 fast registers at this interval. "
                       "Failed reads use exponential backoff instead.",
+    "host_control_default": "On connect, set CmOvrdEn and CHGOff on every MAX17332 (RAM only, never NVM), "
+                            "read both back, and set them again after a gauge reset. Allow charging clears "
+                            "CHGOff for one battery. Applies at the next Connect.",
 }
 
 
@@ -65,9 +73,11 @@ class SettingsDialog(QtWidgets.QDialog):
         lay = QtWidgets.QVBoxLayout(self)
         tabs = QtWidgets.QTabWidget()
         types = {f.name: type(getattr(cfg, f.name)) for f in fields(Config)}
+        forms = {}
         for page, items in PAGES.items():
             w = QtWidgets.QWidget()
             form = QtWidgets.QFormLayout(w)
+            forms[page] = form
             for spec in items:
                 name, label = spec[0], spec[1]
                 cur = getattr(cfg, name)
@@ -111,6 +121,14 @@ class SettingsDialog(QtWidgets.QDialog):
                 form.addRow(label, ed)
                 self.widgets[name] = ed
             tabs.addTab(w, page)
+        # Opting out of host control reopens the cross-charge window: say so.
+        self.host_control_warning = QtWidgets.QLabel(CROSS_CHARGE_WARNING)
+        self.host_control_warning.setWordWrap(True)
+        self.host_control_warning.setStyleSheet("color:#b45309")
+        forms["Charge control"].addRow(self.host_control_warning)
+        box = self.widgets["host_control_default"]
+        box.toggled.connect(lambda on: self.host_control_warning.setVisible(not on))
+        self.host_control_warning.setVisible(not box.isChecked())
         appearance = QtWidgets.QWidget()
         af = QtWidgets.QFormLayout(appearance)
         self.theme = QtWidgets.QComboBox()

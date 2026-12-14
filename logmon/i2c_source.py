@@ -30,6 +30,10 @@ _VALUE_KEYS = ("voltage_v", "current_a", "temperature_c", "soc_pct",
 
 GUI_MAX_DEVICES = 2                 # the dashboard shows two battery cards until Phase 2; the core has no limit
 HEARTBEAT_RETRY_FAILURES = 1        # keep the heartbeat on schedule through one failed transaction
+HOST_CONTROL_RETRY_S = 30.0         # after a failed automatic host-control write, wait this long
+CROSS_CHARGE_WARNING = ("host control is OFF, so the gauge controls its charge FET on its own: "
+                        "after any load above about 7.5 mA (CurrDet) the charge FET stays on, and "
+                        "cross-charge between parallel cells below about 100 mA (ChgDetTh) is not blocked")
 
 
 def parse_targets(text: str) -> list[tuple[int, int]]:
@@ -165,6 +169,17 @@ class I2CSource:
         self._pending_repeat: tuple | None = None         # newest suppressed (row, wall, mono)
         self.ship_requested = False
         self.ship_result: dict | None = None
+        # Host control (issue #13): on a MAX17332 LogMon holds CmOvrdEn + CHGOff
+        # (RAM only) from the first sample on, and restores them after a gauge
+        # reset, so cross-charge between parallel cells stays blocked. Per
+        # battery: the card's Host control switch changes `host_wanted`.
+        self.host_wanted = bool(getattr(cfg, "host_control_default", True))
+        self._host_held = False            # verified on this gauge during this session
+        self._host_error = ""
+        self._host_retry_at = 0.0
+        self._host_restored = 0
+        self._host_skip_logged = False
+        self._host_off_warned = False
 
     # ---- lifecycle ---------------------------------------------------------
     def start(self):
@@ -178,6 +193,7 @@ class I2CSource:
         if self.thread.is_alive():
             raise RuntimeError("I2C worker is still stopping; resources remain open")
         self._flush_repeat()
+        self._block_charging_on_stop()
         try:
             with self.io_lock:
                 drivers.close(self.gauge)
@@ -201,6 +217,8 @@ class I2CSource:
                     "ship_requested": self.ship_requested,
                     "ship_result": dict(self.ship_result) if self.ship_result else None,
                     "heartbeat": self._heartbeat_status(),
+                    "host_control": {"wanted": self.host_wanted, "held": self._host_held,
+                                     "error": self._host_error, "restored": self._host_restored},
                     "last": dict(self.last_row) if self.last_row else None}
 
     def _heartbeat_status(self) -> dict:
@@ -236,13 +254,20 @@ class I2CSource:
 
     def _charge_command(self, allowed: bool, host: bool | None = None) -> dict:
         """Host-control changes write the gauge. A charge command (host None)
-        only starts or stops this process's heartbeat; CHGOff is never written."""
+        under host control clears/sets CHGOff and starts/stops the heartbeat;
+        under automatic control it only starts or stops the heartbeat."""
         with self.io_lock:
             if self.ship_requested or self.stop_evt.is_set():
                 raise RuntimeError("I2C source is suspended")
             if host is None:
+                with self.lock:
+                    override = (self.charge_control or {}).get("override_enabled")
+                if override is True and drivers.supports(self.gauge, HOST_CONTROL):
+                    return self._host_charge_command(bool(allowed))
                 return self._heartbeat_command(bool(allowed))
             self._require(HOST_CONTROL, "host control")
+            if host is True:
+                self.host_wanted = True        # also keep it on after a gauge reset
             # Keep the heartbeat stopped if a partially applied command fails.
             self.charge_enabled = False
             self._heartbeat_off_at = time.monotonic()
@@ -253,6 +278,11 @@ class I2CSource:
                       else self.gauge.disable_host_control())
             with self.lock:
                 self.charge_control = dict(result)
+            # Only a verified OFF stops the automatic restore: after a failed
+            # OFF the next sample still sets CHGOff again.
+            self.host_wanted = host is True
+            self._host_held = host is True
+            self._host_error = ""
             self._heartbeat_suppressed_logged = False
         self.sink.record("i2c_control", {"v": 1, "source": self.source_name,
                          "device": self.device, "bus": self.bus_no,
@@ -292,6 +322,162 @@ class I2CSource:
                          "allowed": allowed, **result}, datetime.now(self.sink.tz))
         self.sink.flush(True)
         return result
+
+    def _host_charge_command(self, allowed: bool) -> dict:
+        """Caller holds io_lock; host control is on. ON clears CHGOff, then
+        sends a heartbeat and keeps the loop sending them; OFF stops the
+        heartbeat, then sets CHGOff. Both CHGOff writes are read back."""
+        self._require(CHARGE_HEARTBEAT, "charge control")
+        if allowed:
+            result = self.gauge.set_charge_allowed(True)
+            try:
+                self.gauge.send_charge_heartbeat(self.cfg.i2c_heartbeat_trace)
+            except Exception:
+                try:                       # never leave CHGOff clear without the heartbeat on
+                    result = self.gauge.set_charge_allowed(False)
+                except Exception:
+                    pass                   # the next sample sets CHGOff again
+                with self.lock:
+                    self.charge_control = None
+                    self.charge_enabled = False
+                    self._heartbeat_off_at = time.monotonic()
+                raise
+            self._last_charge_heartbeat = time.monotonic()
+        else:
+            with self.lock:                # heartbeat off first
+                self.charge_enabled = False
+                self._heartbeat_off_at = time.monotonic()
+            result = self.gauge.set_charge_allowed(False)
+        with self.lock:
+            self.charge_enabled = allowed
+            self._heartbeat_off_at = None if allowed else time.monotonic()
+            self.charge_control = {**(self.charge_control or {}), **result}
+        self._heartbeat_suppressed_logged = False
+        out = {**result, "heartbeat_on": allowed, "chg_off": not allowed,
+               "parallel_enabled": result.get("parallel_enabled", self._parallel_enabled()),
+               "effective": True, "write_verified": bool(result.get("write_verified"))}
+        self.sink.record("i2c_control", {"v": 1, "source": self.source_name, **self._id(),
+                         "control": "charge", "allowed": allowed, **out}, datetime.now(self.sink.tz))
+        self.sink.flush(True)
+        return out
+
+    def _fresh(self) -> bool:
+        """A responding gauge with a recent sample (same rule as the dashboard)."""
+        age = (time.monotonic() - self.last_success_mono) if self.last_success_mono is not None else None
+        return (self.state == "ok" and not self.ship_requested and age is not None
+                and age <= max(3.0, 3 * self.cfg.i2c_interval_s))
+
+    def _hold_host_control(self, row: dict) -> None:
+        """Caller holds io_lock, right after a successful sample (so the gauge
+        is fresh). Keep CmOvrdEn and CHGOff as wanted: apply them on the first
+        sample after connect/start/resume, and restore them when a gauge reset
+        cleared them. CHGOff stays clear only while charging is allowed."""
+        if not self.host_wanted:
+            if not self._host_off_warned and drivers.supports(self.gauge, HOST_CONTROL):
+                self._host_off_warned = True
+                self._say(CROSS_CHARGE_WARNING, force=True)
+            return
+        if not drivers.supports(self.gauge, HOST_CONTROL):
+            return
+        cc = row.get("charge_control")
+        if not cc or cc.get("override_enabled") is None:
+            return
+        wall = datetime.now(self.sink.tz)
+        if getattr(self.gauge, "device_ok", None) is not True:
+            if not self._host_skip_logged:
+                self._host_skip_logged = True
+                reason = f"device not identified as a {self.chip}; nothing written"
+                self._event("host_control_skipped", wall, reason=reason)
+                self._say(f"host control not applied: {reason}", force=True)
+            return
+        override = cc["override_enabled"] is True
+        chg_off = cc.get("charge_allowed") is False
+        if override and (chg_off or self.charge_enabled is True):
+            if not self._host_held:
+                self._host_held = True
+                self._host_error = ""
+                self._event("host_control_applied", wall, written=False, read_back=True,
+                            override_enabled=True, charge_allowed=not chg_off)
+            return
+        now = time.monotonic()
+        if now < self._host_retry_at:
+            return
+        restored = self._host_held
+        reason = "CHGOff clear" if override else "CmOvrdEn clear"
+        was_allowed = self.charge_enabled is True
+        with self.lock:                    # hold charging off: heartbeat stops first
+            self.charge_enabled = False
+            self._heartbeat_off_at = now
+        try:
+            result = (self.gauge.set_charge_allowed(False) if override
+                      else self.gauge.enable_host_control())
+        except Exception as exc:
+            self._host_retry_at = now + HOST_CONTROL_RETRY_S
+            self._host_held = False
+            self._host_error = str(exc)
+            with self.lock:
+                self.charge_control = None
+            self._event("host_control_failed", wall, reason=reason, error=str(exc))
+            self._say(f"host control could not be applied ({exc}); retry in "
+                      f"{HOST_CONTROL_RETRY_S:g} s", force=True)
+            return
+        self._host_held = True
+        self._host_error = ""
+        self._heartbeat_suppressed_logged = False
+        if restored:
+            self._host_restored += 1
+        with self.lock:
+            self.charge_control = {**(self.charge_control or {}), **result}
+        event = "host_control_restored" if restored else "host_control_applied"
+        self._event(event, wall, reason=reason, written=True, charging_was_allowed=was_allowed,
+                    write_verified=bool(result.get("write_verified")),
+                    override_enabled=result.get("override_enabled"),
+                    charge_allowed=result.get("charge_allowed"))
+        self.sink.record("i2c_control", {"v": 1, "source": self.source_name, **self._id(),
+                         "control": "host_control" if not override else "charge",
+                         "allowed": False, "automatic": True, "reason": reason, **result,
+                         "ts": wall.isoformat(timespec="milliseconds")}, wall)
+        self.sink.flush(True)
+        self._say(("host control restored after a gauge reset" if restored else
+                   "host control on: charge FET held off (CHGOff)") + f" ({reason})", force=True)
+
+    def _block_charging_on_stop(self) -> None:
+        """LogMon stops (disconnect, end of session, exit): under host control
+        set CHGOff again on a battery whose charging was allowed. Never on a
+        stale gauge or after ship mode; never raises."""
+        if self.ship_requested or self.charge_enabled is not True:
+            return
+        with self.lock:
+            override = (self.charge_control or {}).get("override_enabled")
+        try:
+            with self.io_lock:
+                with self.lock:
+                    self.charge_enabled = False
+                    self._heartbeat_off_at = time.monotonic()
+                if override is not True or not drivers.supports(self.gauge, HOST_CONTROL):
+                    return             # heartbeat only: it stopped with the thread
+                wall = datetime.now(self.sink.tz)
+                if not self._fresh():
+                    self._event("host_control_failed", wall, reason="stop",
+                                error=f"gauge not responding ({self.state}); CHGOff not set")
+                    self._say("charging allowed at stop, but the gauge is not responding: "
+                              "CHGOff not set", force=True)
+                    return
+                result = self.gauge.set_charge_allowed(False)
+                with self.lock:
+                    self.charge_control = {**(self.charge_control or {}), **result}
+                self.sink.record("i2c_control", {"v": 1, "source": self.source_name, **self._id(),
+                                 "control": "charge", "allowed": False, "automatic": True,
+                                 "reason": "stop", **result,
+                                 "ts": wall.isoformat(timespec="milliseconds")}, wall)
+                self.sink.flush(True)
+        except Exception as exc:              # stopping must always complete
+            try:
+                self._event("host_control_failed", datetime.now(self.sink.tz), reason="stop",
+                            error=str(exc))
+            except Exception:
+                pass
+            self._say(f"could not set CHGOff at stop: {exc}", force=True)
 
     def enter_ship_mode(self) -> dict:
         """Send Config.SHIP once, then permanently suspend this source."""
@@ -510,13 +696,18 @@ class I2CSource:
                             break
                         slow = every > 0 and self._cycle % every == 0
                         self._cycle += 1
-                        self._on_success(self.gauge.sample(self.cfg.i2c_raw, slow=slow))
+                        row = self.gauge.sample(self.cfg.i2c_raw, slow=slow)
+                        self._on_success(row)
                         if self.fast_cap and not slow and drivers.supports(self.gauge, FAST_CAPACITY):
                             cap = self.gauge.read_rep_cap_mah()
                             if cap is not None:
                                 with self.lock:
                                     self.rep_cap = (cap, time.monotonic())
                         self._last_sample = time.monotonic()
+                        try:
+                            self._hold_host_control(row)
+                        except Exception as exc:      # a write problem is not a read failure
+                            self._say(f"host control check failed: {exc}", force=True)
                 except Exception as exc:              # a source must never kill the session
                     self._on_failure(exc)
             try:

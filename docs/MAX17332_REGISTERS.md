@@ -1,7 +1,8 @@
 # MAX17332 registers: values and usage in LogMon
 
-Normal sampling is read-only. Charge control may write only the guarded volatile
-`CommStat.CHGOff` override; LogMon never writes NVM configuration. Single source of truth:
+Normal sampling is read-only. Charge control writes only the guarded volatile
+`CommStat.CHGOff` override and the shadow-RAM `nProtCfg.CmOvrdEn` bit (host control, on by default, see
+[below](#host-control-by-default-the-75-100-ma-cross-charge-window)); LogMon never writes NVM configuration. Single source of truth:
 `REGISTERS` in `logmon/max17332.py`. Regenerate the table below with
 `python -m logmon.max17332`.
 
@@ -95,20 +96,71 @@ the consumer. Known bits: FProtStat.IsDis = 0x0020 (discharging), nBattStatus bi
 6. The firmware's UART `REG_WORDS` (status, chgstat, protstatus, batt, vcell, pckp, current, avgcurrent,
    temp, repsoc, cycles, commstat, packcfg) should be mapped to these addresses so `both` mode can
    compare UART and I2C values.
+7. Host control by default (issue #13), on hardware: confirm the `nIPrtTh2` ChgDetTh field decode (~100 mA is a
+   bench observation); confirm CmOvrdEn is bit 10 in the nProtCfg table; read HProtCfg2 (CHGs, DISs) before,
+   during and after a load event to see the real FET state; check rail headroom with the body-diode drop at low
+   cell voltage.
 
 ## Charge control
 
-Each battery card has separate **Enable host control** and **Allow charging** controls.
+Each battery card has separate **Host control** and **Allow charging** controls.
 Host enable unlocks CommStat, sets only `nProtCfg.CmOvrdEn` (bit 10, `0x0400`),
 verifies shadow RAM, applies it with `Config2.POR_CMD = 0x8000`, waits up to 0.5 s,
 and relocks with CHGOff set. No NVM copy command is sent. Power cycling can lose the setting.
-Charge commands require host control already enabled; they change only CHGOff (bit 8).
-Every CommStat update in these transactions is a consecutive write pair, preserving DISOff.
-Both commands verify readback and stop the balancer before touching the selected battery.
+Under host control, **Allow charging** ON clears CHGOff (bit 8) on that battery and starts its heartbeat;
+OFF stops the heartbeat and sets CHGOff again. Without host control it starts/stops the heartbeat only.
+Every CommStat update in these transactions is a consecutive write pair, preserving DISOff. LogMon never sets
+DISOff: when CommStat reads DISOff as set, it is read again and nothing is written unless both reads agree.
+All commands verify readback and a manual command stops the balancer before touching the selected battery.
 CommStat, nProtCfg and HProtCfg2 are sampled each normal I²C interval to refresh permissions,
 host availability, and measured FET states. No additional polling thread is created.
 See the [MAX17332 datasheet](https://www.analog.com/media/en/technical-documentation/data-sheets/max17332.pdf),
 Tables 52 and 97 and the shadow-RAM update procedure on page 116.
+
+### Host control by default: the 7.5-100 mA cross-charge window
+
+With two cells in parallel, each behind its own MAX17332 in automatic FET control, cross-charge between
+the cells is not blocked while it stays between about **7.5 mA and 100 mA**:
+
+- Any discharge above the current-detect threshold (CurrDet, about 7.5 mA, `nProtMiscTh` 0x1D6) turns the
+  charge FET fully on, and it **stays on** after the load drops.
+- The gauge treats charge it did not allow as a fault only above the charger-detect threshold (ChgDetTh,
+  about 100 mA, lower bits of `nIPrtTh2` 0x1D4; a bench observation, the field decode is still to be confirmed).
+
+So after any load event, a small voltage gap between the cells drives `I = ΔV / R_path` from the higher cell
+into the lower one through two fully-on FET paths, for as long as the gap lasts. On a 1S2P bench pack (two
+18650s, 10 mΩ sense, about 2.2 Ω cell-to-cell path) this was 37.8 mA of steady cross-current after a radio
+session, against a 260 µA sleep load; with both charge FETs held off by the host it settled back to about
+260-300 µA. The cross-current wastes sleep current, charges a cell without host permission and outside the
+charge temperature limits (below 0 °C risks lithium plating), is counted as real charge/discharge by both
+gauges, and keeps feeding a weak or leaky cell.
+
+So BMS Bench turns host control **on by default** for every MAX17332 (setting `host_control_default`, true):
+
+| When | What LogMon does |
+| --- | --- |
+| Connect / start / resume | On the first sample: enable CmOvrdEn and set CHGOff, read both back (`i2c_event` `host_control_applied`) |
+| Every sample | CmOvrdEn, CHGOff and HProtCfg2 are fast registers, so no extra reads. If a gauge reset cleared them, set them again (`i2c_event` `host_control_restored`); a failed write is logged (`host_control_failed`) and retried after 30 s |
+| Allow charging ON | Clear CHGOff on that battery only and start its heartbeat |
+| Allow charging OFF, balanced charging OFF, LogMon stops (disconnect, end session, exit) | Stop the heartbeat and set CHGOff again |
+
+The same rules as every other write apply: RAM only (unlock, write, re-lock, read-back), never NVM; only on a
+gauge whose DevName identified a MAX17332 (otherwise `host_control_skipped`, nothing written); only right
+after a successful sample, never on a stale gauge; an unconfirmed DISOff read blocks the write. A reset while
+charging was allowed holds charging off again and stops the heartbeat: allow charging again to resume.
+
+Each battery card shows **FET control: host** or **automatic**, read back every sample, and warns when one
+battery is under automatic control while another is under host control. Turning host control off on a card
+(or `host_control_default: false` in Settings → Charge control) gives the gauge full automatic control again;
+both show a warning, because the cross-charge window is open again.
+
+**Cost: the body diode.** With the charge FET off, discharge current flows through that FET's body diode,
+which drops about 0.6-0.8 V. At a 260 µA sleep current that is about 0.2 mW; at 45 mA (radio active) about
+30 mW. That is acceptable, but it lowers the voltage downstream: check that regulators keep enough headroom at
+low cell voltage (for example a 3.0 V cell minus 0.7 V leaves about 2.3 V). The charge FET turns on again
+when charging is allowed.
+
+### Heartbeat
 
 The monitor unlocks `CommStat` twice, writes `Status = 0xFFDF`
 (`AllowChgB = 0`) every 0.5 seconds, then restores the prior `CHGOff`/`DISOff` bits and relocks

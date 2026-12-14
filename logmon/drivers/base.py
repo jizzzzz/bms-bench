@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections import deque
 
 READ = "read"                         # sample(): every driver
-HOST_CONTROL = "host_control"         # enable_host_control() / disable_host_control(): writes the chip
+HOST_CONTROL = "host_control"         # enable/disable_host_control(), set_charge_allowed(): writes the chip
 CHARGE_HEARTBEAT = "charge_heartbeat"  # send_charge_heartbeat(): writes the chip
 SHIP_MODE = "ship_mode"               # enter_ship_mode(): writes the chip
 FAST_CAPACITY = "fast_capacity"       # read_rep_cap_mah(): one cheap read for the charge balancer
@@ -58,6 +58,9 @@ class BatteryDriver:
 
     def disable_host_control(self) -> dict:
         self._unsupported("host control")
+
+    def set_charge_allowed(self, allowed: bool) -> dict:
+        self._unsupported("charge control")
 
     def send_charge_heartbeat(self, trace: bool = False):
         self._unsupported("the charge heartbeat")

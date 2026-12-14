@@ -138,13 +138,14 @@ def qapp():
     return widgets.QApplication.instance() or widgets.QApplication([])
 
 
-def test_allow_charging_greyed_out_while_host_control_on(qapp):
+def test_allow_charging_clears_chgoff_while_host_control_on(qapp):
+    # Issue #13: under host control Allow charging clears/sets CHGOff (it was greyed out before).
     from logmon.gui.cards import BatteryCard
     card = BatteryCard(1, Config())
     card.set_controls(_dev(override=True))
-    assert not card.charge_btn.isEnabled()
-    assert "CHGOff" in card.charge_btn.toolTip()
-    assert "host control" in card.charge_btn.text()
+    assert card.charge_btn.isEnabled()
+    assert "clears CHGOff" in card.charge_btn.toolTip()
+    assert card.charge_btn.text() == "Allow charging: OFF"
     card.set_controls(_dev(override=False))
     assert card.charge_btn.isEnabled()
     assert "CHGOff" not in card.charge_btn.toolTip()

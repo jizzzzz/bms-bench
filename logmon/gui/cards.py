@@ -41,9 +41,46 @@ def gauge_fresh(dev: dict | None) -> bool:
                 and age is not None and age <= max(3.0, 3 * dev.get("sample_interval_s", 1.0)))
 
 
-HOST_CONTROL_BLOCKS_TIP = ("Host control is ON for this battery: LogMon set CommStat.CHGOff when it was "
-                           "enabled, so the BMS keeps charging blocked whatever the heartbeat does.\n"
-                           "Turn Host control OFF to give charge control back to the BMS/heartbeat.")
+HOST_CONTROL_BLOCKS_TIP = ("Host control is ON for this battery: LogMon holds CommStat.CHGOff set, so the "
+                           "charge FET stays off (discharge still flows through its body diode) and "
+                           "cross-charge from the other battery is blocked.\n"
+                           "Allow charging clears CHGOff and starts the heartbeat for this battery only.")
+CROSS_CHARGE_TIP = ("Under automatic control the gauge turns its charge FET fully on after any discharge above "
+                    "about 7.5 mA (CurrDet) and leaves it on; it treats unpermitted charge as a fault only above "
+                    "about 100 mA (ChgDetTh). Between the two, a parallel cell at a higher voltage charges this "
+                    "one without host permission (37.8 mA seen on a 1S2P bench pack). Host control closes "
+                    "that window.")
+
+
+def fet_control_status(dev: dict | None, devs=()) -> tuple[str, str, str]:
+    """(level, badge text, tooltip): is this battery under host control
+    (LogMon holds CmOvrdEn and CHGOff) or automatic control (the gauge decides)?
+    Warns when it is automatic while another battery is under host control."""
+    if dev is None:
+        return "", "FET control —", "Needs a live I²C connection to this battery"
+    cc = dev.get("charge_control") or {}
+    host = dev.get("host_control") or {}
+    override = cc.get("override_enabled") if gauge_fresh(dev) else None
+    detail = [f"CmOvrdEn (host FET control): {'on' if override else 'off'}",
+              f"CHGOff (host charge-off): {'set' if cc.get('charge_allowed') is False else 'clear'}",
+              "Read back from the gauge every sample."]
+    if host.get("restored"):
+        detail.append(f"Restored after a gauge reset: {host['restored']} time(s) this session.")
+    if host.get("error"):
+        detail.append(f"Last automatic write failed: {host['error']}")
+    if override is None:
+        return "", "FET control: unknown", "The gauge is not responding, so its FET control state is unknown."
+    if override:
+        state = "CHGOff set" if cc.get("charge_allowed") is False else "CHGOff clear, charging allowed"
+        return "ok", f"FET control: host · {state}", "\n".join(detail + [HOST_CONTROL_BLOCKS_TIP])
+    others = [d.get("device", "?") for d in devs if d is not dev and d.get("device") != dev.get("device")
+              and gauge_fresh(d) and (d.get("charge_control") or {}).get("override_enabled") is True]
+    why = ("Host control was turned off for this battery or in Settings."
+           if host.get("wanted") is False else "Host control is not applied yet.")
+    if others:
+        return "warn", f"FET control: automatic, while {', '.join(others)} {'is' if len(others) == 1 else 'are'} under host control", "\n".join(
+            detail + [why, CROSS_CHARGE_TIP])
+    return "info", "FET control: automatic (gauge)", "\n".join(detail + [why, CROSS_CHARGE_TIP])
 
 
 def fet_status(dev: dict | None, field: str) -> tuple[str, str, str]:
@@ -148,6 +185,8 @@ class BatteryCard(Card):
         par = QtWidgets.QHBoxLayout()
         self.parallel = Badge("Parallel —")
         par.addWidget(self.parallel)
+        self.fet_control = Badge("FET control —")
+        par.addWidget(self.fet_control)
         par.addStretch(1)
         self.body.addLayout(par)
         fets = QtWidgets.QHBoxLayout()
@@ -166,8 +205,9 @@ class BatteryCard(Card):
         self.host_control_btn = QtWidgets.QPushButton("Host control: Unknown")
         self.host_control_btn.setCheckable(True)
         self.host_control_btn.setToolTip(
-            "ON: LogMon controls this battery's charge FET (starts with charging blocked).\n"
-            "OFF: the BMS firmware controls the FETs on its own; Allow charging is unavailable.\n"
+            "ON (default): LogMon holds this battery's charge FET off (CHGOff) until you allow charging,\n"
+            "and sets it again after a gauge reset. Blocks cross-charge between parallel cells.\n"
+            "OFF: the gauge controls the FETs on its own; cross-charge of about 7.5-100 mA is not blocked.\n"
             "Uses temporary configuration and a firmware restart; no NVM programming.")
         self.host_control_btn.clicked.connect(lambda on: self.host_control_requested.emit(self.b, on))
         self.charge_btn = QtWidgets.QPushButton("Allow charging: Unknown")
@@ -182,6 +222,7 @@ class BatteryCard(Card):
         self.control_note.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         self.body.addWidget(self.control_note)
         self.set_controls(None)
+        self.set_fet_control(None)
         self.set_fets(None)
         self.set_charge_state(None, "Needs a live I²C connection")
         grid = QtWidgets.QGridLayout()
@@ -209,7 +250,12 @@ class BatteryCard(Card):
     CHARGE_TIP = ("ON: LogMon sends the charge heartbeat to this battery.\n"
                   "OFF: heartbeat stops; in parallel mode (ParEn=1) the BMS blocks charging within 1.4 s.\n"
                   "With ParEn=0 the heartbeat has no effect and the BMS alone controls charging.\n"
-                  "Heartbeat only: no register writes. A manual command stops automatic balancing.")
+                  "Host control is off, so this is the heartbeat only: no register writes.\n"
+                  "A manual command stops automatic balancing.")
+    HOST_CHARGE_TIP = ("Host control is ON for this battery.\n"
+                       "ON: clears CHGOff (verified read-back) and starts the charge heartbeat.\n"
+                       "OFF: stops the heartbeat and sets CHGOff again; also done when charging stops or "
+                       "LogMon stops.\nA manual command stops automatic balancing.")
 
     def set_controls(self, dev: dict | None, busy: bool = False) -> None:
         cc = (dev or {}).get("charge_control") or {}
@@ -220,15 +266,18 @@ class BatteryCard(Card):
         self.host_control_btn.setChecked(override is True)
         self.host_control_btn.setEnabled(fresh and override is not None and not busy)
         hb_on = ((dev or {}).get("heartbeat") or {}).get("on") if fresh else None
-        # While host control is ON, CHGOff (set when it was enabled) blocks
-        # charging; the heartbeat switch would only pretend to allow it.
-        host_blocks = override is True
-        self.charge_btn.setEnabled(fresh and hb_on is not None and not busy and not host_blocks)
+        # Under host control Allow charging clears/sets CHGOff and starts/stops
+        # the heartbeat (I2CSource); under automatic control it is the heartbeat.
+        self.charge_btn.setEnabled(fresh and hb_on is not None and not busy)
         self.charge_btn.setChecked(hb_on is True)
-        state = ("Unknown" if hb_on is None else "blocked by host control" if host_blocks
-                 else "ON" if hb_on else "OFF")
+        state = "Unknown" if hb_on is None else "ON" if hb_on else "OFF"
         self.charge_btn.setText(f"Allow charging: {state}")
-        self.charge_btn.setToolTip(HOST_CONTROL_BLOCKS_TIP if host_blocks else self.CHARGE_TIP)
+        self.charge_btn.setToolTip(self.HOST_CHARGE_TIP if override is True else self.CHARGE_TIP)
+
+    def set_fet_control(self, dev: dict | None, devs=()) -> None:
+        level, text, tip = fet_control_status(dev, devs)
+        self.fet_control.set_state(level, text)
+        self.fet_control.setToolTip(tip)
 
     def set_fets(self, dev: dict | None) -> None:
         for field, badge in self.fet_badges.items():
