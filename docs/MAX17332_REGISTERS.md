@@ -140,7 +140,7 @@ So BMS Bench turns host control **on by default** for every MAX17332 (setting `h
 | When | What LogMon does |
 | --- | --- |
 | Connect / start / resume | On the first sample: enable CmOvrdEn and set CHGOff, read both back (`i2c_event` `host_control_applied`) |
-| Every sample | CmOvrdEn, CHGOff and HProtCfg2 are fast registers, so no extra reads. If a gauge reset cleared them, set them again (`i2c_event` `host_control_restored`); a failed write is logged (`host_control_failed`) and retried after 30 s |
+| Every sample | CmOvrdEn, CHGOff and HProtCfg2 are fast registers, so no extra reads. If a gauge reset cleared them, set them again (`i2c_event` `host_control_restored`); a failed write is logged (`host_control_failed`) and retried after 30 s. Restoring CmOvrdEn restarts the gauge, so after 3 restores within 10 minutes LogMon stops restoring that battery (`host_control_gave_up`, shown on its card) until Host control is turned on again or the battery reconnects |
 | Allow charging ON | Clear CHGOff on that battery only and start its heartbeat |
 | Allow charging OFF, balanced charging OFF, LogMon stops (disconnect, end session, exit) | Stop the heartbeat and set CHGOff again |
 

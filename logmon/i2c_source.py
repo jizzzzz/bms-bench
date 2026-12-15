@@ -31,6 +31,12 @@ _VALUE_KEYS = ("voltage_v", "current_a", "temperature_c", "soc_pct",
 GUI_MAX_DEVICES = 2                 # the dashboard shows two battery cards until Phase 2; the core has no limit
 HEARTBEAT_RETRY_FAILURES = 1        # keep the heartbeat on schedule through one failed transaction
 HOST_CONTROL_RETRY_S = 30.0         # after a failed automatic host-control write, wait this long
+# Restoring CmOvrdEn restarts the gauge firmware (Config2.POR_CMD). A gauge that
+# keeps resetting would otherwise get a restart on every sample: after this many
+# restores within the window LogMon stops writing that gauge until the user
+# turns Host control on again (or reconnects).
+HOST_CONTROL_MAX_RESTORES = 3
+HOST_CONTROL_RESTORE_WINDOW_S = 600.0
 CROSS_CHARGE_WARNING = ("host control is OFF, so the gauge controls its charge FET on its own: "
                         "after any load above about 7.5 mA (CurrDet) the charge FET stays on, and "
                         "cross-charge between parallel cells below about 100 mA (ChgDetTh) is not blocked")
@@ -178,6 +184,8 @@ class I2CSource:
         self._host_error = ""
         self._host_retry_at = 0.0
         self._host_restored = 0
+        self._host_restore_times: deque = deque()   # monotonic times of CmOvrdEn restores
+        self._host_gave_up = False
         self._host_skip_logged = False
         self._host_off_warned = False
 
@@ -268,6 +276,8 @@ class I2CSource:
             self._require(HOST_CONTROL, "host control")
             if host is True:
                 self.host_wanted = True        # also keep it on after a gauge reset
+                self._host_gave_up = False     # the user asked again: restores start afresh
+                self._host_restore_times.clear()
             # Keep the heartbeat stopped if a partially applied command fails.
             self.charge_enabled = False
             self._heartbeat_off_at = time.monotonic()
@@ -400,9 +410,27 @@ class I2CSource:
                             override_enabled=True, charge_allowed=not chg_off)
             return
         now = time.monotonic()
-        if now < self._host_retry_at:
+        if self._host_gave_up or now < self._host_retry_at:
             return
         restored = self._host_held
+        if restored and not override:            # restoring CmOvrdEn restarts the gauge
+            times = self._host_restore_times
+            while times and now - times[0] > HOST_CONTROL_RESTORE_WINDOW_S:
+                times.popleft()
+            if len(times) >= HOST_CONTROL_MAX_RESTORES:
+                self._host_gave_up = True
+                self._host_held = False
+                self._host_error = (f"gauge reset {len(times) + 1} times in "
+                                    f"{HOST_CONTROL_RESTORE_WINDOW_S / 60:g} min; host control not "
+                                    "restored again (turn Host control on to retry)")
+                with self.lock:                # no heartbeat for a gauge we no longer hold
+                    self.charge_enabled = False
+                    self._heartbeat_off_at = now
+                self._event("host_control_gave_up", wall, reason="CmOvrdEn clear",
+                            restores=len(times), window_s=HOST_CONTROL_RESTORE_WINDOW_S)
+                self._say(f"host control: {self._host_error}", force=True)
+                return
+            times.append(now)
         reason = "CHGOff clear" if override else "CmOvrdEn clear"
         was_allowed = self.charge_enabled is True
         with self.lock:                    # hold charging off: heartbeat stops first

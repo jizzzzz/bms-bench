@@ -259,6 +259,46 @@ def test_max17332_reset_is_restored_on_next_sample():
         "host_control_applied", "host_control_restored"]
 
 
+def test_gauge_that_keeps_resetting_is_not_restarted_every_sample():
+    """Restoring CmOvrdEn restarts the gauge: a gauge resetting on every sample
+    gets at most HOST_CONTROL_MAX_RESTORES restarts per window, then none."""
+    bus, snk = RegBus(), sink()
+    src = source(Max17332(bus), snk=snk)
+    run_once(src)                                                    # first apply
+    limit = i2c_source.HOST_CONTROL_MAX_RESTORES
+    for _ in range(limit + 5):
+        bus.reset()
+        run_once(src)
+    restarts = [w for w in bus.writes if w[0] == CONFIG2_REG]
+    assert len(restarts) == 1 + limit                                # apply + allowed restores
+    assert len(events(snk, "host_control_restored")) == limit
+    gave_up = events(snk, "host_control_gave_up")
+    assert len(gave_up) == 1 and gave_up[0]["restores"] == limit
+    status = src.status()["host_control"]
+    assert not status["held"] and "reset" in status["error"]
+    assert src.charge_enabled is not True                            # no heartbeat either
+    # The user turns Host control on again: restores start afresh.
+    src.enable_host_control()
+    assert bus.cmovrden and bus.chgoff
+    bus.reset()
+    run_once(src)
+    assert bus.cmovrden and len(events(snk, "host_control_restored")) == limit + 1
+
+
+def test_restores_spread_out_in_time_keep_working(monkeypatch):
+    bus, snk = RegBus(), sink()
+    src = source(Max17332(bus), snk=snk)
+    clock = [1000.0]
+    monkeypatch.setattr(i2c_source.time, "monotonic", lambda: clock[0])
+    run_once(src)
+    for _ in range(i2c_source.HOST_CONTROL_MAX_RESTORES * 3):
+        clock[0] += i2c_source.HOST_CONTROL_RESTORE_WINDOW_S / 2 + 1
+        bus.reset()
+        run_once(src)
+        assert bus.cmovrden and bus.chgoff
+    assert not events(snk, "host_control_gave_up")
+
+
 def test_chgoff_alone_cleared_is_set_again_without_restart():
     snk = sink()
     src = sim_source(snk=snk)
