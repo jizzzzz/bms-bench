@@ -5,10 +5,20 @@ Simulated, not recorded: two Li-ion cells, 3 h discharge, 24 min rest, CC-CV cha
     python tools/make_demo_log.py demo.log
     python -m logmon gui --replay demo.log
 """
-import math, random, sys
+import argparse
+import math
+import random
+
+parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+parser.add_argument("--scenario", choices=("normal", "weak-cell", "hot"), default="normal",
+                    help="simulated case to generate (default: %(default)s)")
+parser.add_argument("out", nargs="?", default="demo.log", help="output log (default: %(default)s)")
+args = parser.parse_args()
 random.seed(7)
-out = open(sys.argv[1] if len(sys.argv) > 1 else "demo.log", "w")
+out = open(args.out, "w")
 cap = [3500.0, 3420.0]; soc = [0.97, 0.95]; temp = [24.0, 24.3]
+if args.scenario == "weak-cell":
+    cap[1] *= 0.8
 def ocv(s):  # rough Li-ion OCV curve, mV
     return 3000 + 1200*s - 380*math.exp(-14*s) + 110*math.tanh(6*(s-0.5)) - 40*s*s
 dt = 2.0; t = 0.0; seq = 0; start_h = 9*3600
@@ -33,9 +43,12 @@ for name, dur in phases:
                 i += random.gauss(0, 6)
             soc[b] = min(1.0, max(0.0, soc[b] + i*dt/3600/cap[b]))
             r = 0.065 + 0.01*b
+            if args.scenario == "weak-cell" and b == 1:
+                r += 0.04
             v = ocv(soc[b]) + i*r + random.gauss(0, 0.8)
             if chg: v = min(v, 4200 + random.gauss(0, 0.5))
-            temp[b] += (24 + abs(i)/1000*6 - temp[b])*dt/900 + random.gauss(0, 0.01)
+            target_temp = 50.0 if args.scenario == "hot" and chg and b == 0 else 24 + abs(i)/1000*6
+            temp[b] += (target_temp - temp[b])*dt/900 + random.gauss(0, 0.01)
             n = b + 1
             out.write(pref + f"UART_BAT_V1,seq={seq},id=BAT{n},available=1,valid=1,sampled_at_ms={up},vcell_mv={v:.0f},"
                       f"current_ma={i:.0f},avg_current_ma={i:.0f},soc_x100={soc[b]*10000:.0f},temp_c_x100={temp[b]*100:.0f},"
