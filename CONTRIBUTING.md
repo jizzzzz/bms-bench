@@ -9,7 +9,7 @@ contributions are new chip support, testing on real hardware, and bug reports wi
   (I²C / UART / BLE) and the log or run folder if you can share it.
 - **Ask for a BMS chip:** use the "BMS chip request" form with the chip name and a link to its datasheet.
 - **Test on hardware:** tell us which chip and pack you ran it with, and what worked.
-- **Code:** pick an issue labelled `good first issue` or a phase from [`docs/ROADMAP.md`](docs/ROADMAP.md).
+- **Code:** pick an issue labelled `good first issue` or a phase from [`docs/ROADMAP.md`](docs/ROADMAP.md). [AGENTS.md](AGENTS.md) has the layout and rules in one place (for people and AI agents).
 
 ## Development setup
 
