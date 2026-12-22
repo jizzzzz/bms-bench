@@ -1,0 +1,419 @@
+{
+  "schema_version": "1.0",
+  "chip": {
+    "manufacturer": "Analog Devices",
+    "model": "MAX17332",
+    "datasheet": {
+      "title": "MAX17332: 1-Cell/2-Cell Fuel Gauge with ModelGauge m5 EZ and Protector",
+      "revision": "Rev. 0",
+      "url": "https://www.analog.com/media/en/technical-documentation/data-sheets/max17332.pdf"
+    }
+  },
+  "bus": {
+    "primary_address": 54,
+    "secondary_address": 11,
+    "register_address_bits": 9,
+    "word_bits": 16,
+    "byte_order": "little",
+    "max_bus_hz": 400000
+  },
+  "identification": {
+    "register": 33,
+    "expected_value": 16688
+  },
+  "sense_resistor": {
+    "register": 412,
+    "unit": "mOhm",
+    "multiplier_to_ohm": 0.001
+  },
+  "measurements": [
+    {
+      "name": "Status",
+      "register": 0,
+      "key": "fault_flags",
+      "sample_group": "fast",
+      "data_type": "bits",
+      "unit": "bits",
+      "scaling": {
+        "method": "raw",
+        "multiplier": 1,
+        "divisor": 1,
+        "offset": 0,
+        "output_multiplier": 1
+      },
+      "provenance": "MAX17332 register map; STATUS register 0x000",
+      "confidence": "vendor_library"
+    },
+    {
+      "name": "RepSOC",
+      "register": 6,
+      "key": "soc_pct",
+      "sample_group": "fast",
+      "data_type": "u16",
+      "unit": "%",
+      "scaling": {
+        "method": "linear",
+        "multiplier": 1,
+        "divisor": 256,
+        "offset": 0,
+        "output_multiplier": 1
+      },
+      "plausible_range": {
+        "minimum": 0,
+        "maximum": 100
+      },
+      "provenance": "MAX17332 register map; RepSOC 0x006",
+      "confidence": "vendor_library"
+    },
+    {
+      "name": "VCell",
+      "register": 26,
+      "key": "voltage_v",
+      "sample_group": "fast",
+      "data_type": "u16",
+      "unit": "V",
+      "scaling": {
+        "method": "linear",
+        "multiplier": 0.000078125,
+        "divisor": 1,
+        "offset": 0,
+        "output_multiplier": 1
+      },
+      "plausible_range": {
+        "minimum": 0,
+        "maximum": 5.5
+      },
+      "provenance": "MAX17332 register map; VCell 0x01A",
+      "confidence": "review_needed"
+    },
+    {
+      "name": "Temp",
+      "register": 27,
+      "key": "temperature_c",
+      "sample_group": "fast",
+      "data_type": "s16",
+      "unit": "degC",
+      "scaling": {
+        "method": "linear",
+        "multiplier": 0.00390625,
+        "divisor": 1,
+        "offset": 0,
+        "output_multiplier": 1
+      },
+      "plausible_range": {
+        "minimum": -40,
+        "maximum": 125
+      },
+      "provenance": "MAX17332 register map; Temp 0x01B. Thermistor-versus-die interpretation depends on configuration.",
+      "confidence": "review_needed"
+    },
+    {
+      "name": "Current",
+      "register": 28,
+      "key": "current_a",
+      "sample_group": "fast",
+      "data_type": "s16",
+      "unit": "A",
+      "scaling": {
+        "method": "sense_resistor",
+        "multiplier": 0.0000015625,
+        "divisor": 1,
+        "offset": 0,
+        "output_multiplier": 1
+      },
+      "plausible_range": {
+        "minimum": -10,
+        "maximum": 10
+      },
+      "provenance": "MAX17332 register map; Current 0x01C; signed raw * 1.5625 uV / Rsense",
+      "confidence": "review_needed"
+    },
+    {
+      "name": "RepCap",
+      "register": 5,
+      "key": "rep_cap_mah",
+      "sample_group": "slow",
+      "data_type": "u16",
+      "unit": "mAh",
+      "scaling": {
+        "method": "sense_resistor",
+        "multiplier": 0.000005,
+        "divisor": 1,
+        "offset": 0,
+        "output_multiplier": 1000
+      },
+      "plausible_range": {
+        "minimum": 0,
+        "maximum": 50000
+      },
+      "provenance": "MAX17332 register map; RepCap 0x005; raw * 5 uVh / Rsense",
+      "confidence": "review_needed"
+    },
+    {
+      "name": "FullCapRep",
+      "register": 16,
+      "key": "full_cap_mah",
+      "sample_group": "slow",
+      "data_type": "u16",
+      "unit": "mAh",
+      "scaling": {
+        "method": "sense_resistor",
+        "multiplier": 0.000005,
+        "divisor": 1,
+        "offset": 0,
+        "output_multiplier": 1000
+      },
+      "plausible_range": {
+        "minimum": 0,
+        "maximum": 50000
+      },
+      "provenance": "MAX17332 register map; FullCapRep 0x010; raw * 5 uVh / Rsense",
+      "confidence": "review_needed"
+    },
+    {
+      "name": "RSense",
+      "register": 412,
+      "key": "rsense_mohm",
+      "sample_group": "once",
+      "data_type": "u16",
+      "unit": "mOhm",
+      "scaling": {
+        "method": "linear",
+        "multiplier": 1,
+        "divisor": 1,
+        "offset": 0,
+        "output_multiplier": 1
+      },
+      "plausible_range": {
+        "minimum": 0.5,
+        "maximum": 100
+      },
+      "provenance": "MAX17332 register map; RSense 0x19C; 1 mOhm per LSB",
+      "confidence": "vendor_library"
+    },
+    {
+      "name": "ChgStat",
+      "register": 163,
+      "key": "chg_stat",
+      "sample_group": "slow",
+      "data_type": "bits",
+      "unit": "bits",
+      "scaling": {
+        "method": "raw",
+        "multiplier": 1,
+        "divisor": 1,
+        "offset": 0,
+        "output_multiplier": 1
+      },
+      "provenance": "MAX17332 register map; ChgStat 0x0A3",
+      "confidence": "vendor_library"
+    },
+    {
+      "name": "ProtStatus",
+      "register": 217,
+      "key": "prot_status",
+      "sample_group": "slow",
+      "data_type": "bits",
+      "unit": "bits",
+      "scaling": {
+        "method": "raw",
+        "multiplier": 1,
+        "divisor": 1,
+        "offset": 0,
+        "output_multiplier": 1
+      },
+      "provenance": "MAX17332 register map; ProtStatus 0x0D9",
+      "confidence": "vendor_library"
+    },
+    {
+      "name": "ProtAlrt",
+      "register": 175,
+      "key": "prot_alrt",
+      "sample_group": "slow",
+      "data_type": "bits",
+      "unit": "bits",
+      "scaling": {
+        "method": "raw",
+        "multiplier": 1,
+        "divisor": 1,
+        "offset": 0,
+        "output_multiplier": 1
+      },
+      "provenance": "MAX17332 register map; ProtAlrt 0x0AF",
+      "confidence": "vendor_library"
+    },
+    {
+      "name": "FProtStat",
+      "register": 218,
+      "key": "fprot_stat",
+      "sample_group": "slow",
+      "data_type": "bits",
+      "unit": "bits",
+      "scaling": {
+        "method": "raw",
+        "multiplier": 1,
+        "divisor": 1,
+        "offset": 0,
+        "output_multiplier": 1
+      },
+      "provenance": "MAX17332 register map; FProtStat 0x0DA",
+      "confidence": "vendor_library"
+    },
+    {
+      "name": "HProtCfg2",
+      "register": 241,
+      "key": "hprot_cfg2",
+      "sample_group": "fast",
+      "data_type": "bits",
+      "unit": "bits",
+      "scaling": {
+        "method": "raw",
+        "multiplier": 1,
+        "divisor": 1,
+        "offset": 0,
+        "output_multiplier": 1
+      },
+      "provenance": "MAX17332 register map; HProtCfg2 0x0F1",
+      "confidence": "datasheet"
+    },
+    {
+      "name": "CommStat",
+      "register": 97,
+      "key": "comm_stat",
+      "sample_group": "fast",
+      "data_type": "bits",
+      "unit": "bits",
+      "scaling": {
+        "method": "raw",
+        "multiplier": 1,
+        "divisor": 1,
+        "offset": 0,
+        "output_multiplier": 1
+      },
+      "provenance": "MAX17332 register map; CommStat 0x061",
+      "confidence": "datasheet"
+    },
+    {
+      "name": "nBattStatus",
+      "register": 424,
+      "key": "nbatt_status",
+      "sample_group": "slow",
+      "data_type": "bits",
+      "unit": "bits",
+      "scaling": {
+        "method": "raw",
+        "multiplier": 1,
+        "divisor": 1,
+        "offset": 0,
+        "output_multiplier": 1
+      },
+      "provenance": "MAX17332 register map; nBattStatus 0x1A8",
+      "confidence": "vendor_library"
+    }
+  ],
+  "status_bits": [
+    {
+      "register": 0,
+      "bit": 15,
+      "name": "PA",
+      "severity": "warning",
+      "description": "PA protection alert; preserve the vendor-defined status name until the exact condition is confirmed."
+    },
+    {
+      "register": 0,
+      "bit": 14,
+      "name": "Smx",
+      "severity": "warning",
+      "description": "Maximum sense-resistor threshold alert."
+    },
+    {
+      "register": 0,
+      "bit": 13,
+      "name": "Tmx",
+      "severity": "warning",
+      "description": "Maximum temperature alert."
+    },
+    {
+      "register": 0,
+      "bit": 12,
+      "name": "Vmx",
+      "severity": "warning",
+      "description": "Maximum voltage alert."
+    },
+    {
+      "register": 0,
+      "bit": 11,
+      "name": "CA",
+      "severity": "warning",
+      "description": "Charging alert."
+    },
+    {
+      "register": 0,
+      "bit": 10,
+      "name": "Smn",
+      "severity": "warning",
+      "description": "Minimum sense-resistor threshold alert."
+    },
+    {
+      "register": 0,
+      "bit": 9,
+      "name": "Tmn",
+      "severity": "warning",
+      "description": "Minimum temperature alert."
+    },
+    {
+      "register": 0,
+      "bit": 8,
+      "name": "Vmn",
+      "severity": "warning",
+      "description": "Minimum voltage alert."
+    },
+    {
+      "register": 0,
+      "bit": 7,
+      "name": "dSOCi",
+      "severity": "info",
+      "description": "State-of-charge change indication."
+    },
+    {
+      "register": 0,
+      "bit": 6,
+      "name": "Imx",
+      "severity": "warning",
+      "description": "Maximum current alert."
+    },
+    {
+      "register": 0,
+      "bit": 5,
+      "name": "AllowChgB",
+      "severity": "info",
+      "description": "Allow-charge status bit; active-low semantics are defined by the chip."
+    },
+    {
+      "register": 0,
+      "bit": 2,
+      "name": "Imn",
+      "severity": "warning",
+      "description": "Minimum current alert."
+    },
+    {
+      "register": 0,
+      "bit": 1,
+      "name": "POR",
+      "severity": "info",
+      "description": "Power-on-reset indication; measurement values may not yet be trustworthy."
+    }
+  ],
+  "derived_values": [
+    {
+      "name": "Power",
+      "key": "power_w",
+      "operation": "multiply",
+      "operands": [
+        "voltage_v",
+        "current_a"
+      ],
+      "unit": "W"
+    }
+  ]
+}
