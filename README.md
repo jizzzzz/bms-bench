@@ -43,6 +43,9 @@ python3 -m venv .venv
 .venv/bin/python -m logmon gui --replay demo.log
 ```
 
+Use `--scenario weak-cell` for a low-capacity second cell or `--scenario hot` for a warm first cell.
+Both generate simulated data only. Run `logmon report` on the output to see the corresponding finding.
+
 ### Install the CLI with pipx
 
 On Linux, install the command in an isolated environment with pipx.
