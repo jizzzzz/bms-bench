@@ -14,7 +14,8 @@ def _schema():
 
 
 def _profiles():
-    return sorted(PROFILE_DIR.glob("*.json"))
+    """Every profile in profiles/ (schema.json is the schema, not a profile)."""
+    return sorted(p for p in PROFILE_DIR.glob("*.json") if p.name != "schema.json")
 
 
 def test_schema_is_valid_draft_2020_12():
